@@ -89,8 +89,43 @@ class ManilaNanny(Nanny):
 
     def get_netapprestclient(self, host):
         username = os.getenv("MANILA_NANNY_NETAPP_API_USERNAME")
-        password = os.getenv("MANILA_NANNY_NETAPP_API_PASSWORD")
+        password = self._get_netapp_password(host)
         return NetAppRestHelper(host, username, password)
+
+    # Directory of per-filer manilananny passwords, one file per NetApp host
+    # short-name (e.g. stnpca1-st055), projected by the helm chart from the
+    # per-filer Vault secrets secrets/<region>/netapp/<shortname>/manilananny.
+    NETAPP_PASSWORD_DIR = os.getenv(
+        "MANILA_NANNY_NETAPP_PASSWORD_DIR", "/etc/manila/netapp-passwords"
+    )
+
+    def _get_netapp_password(self, host):
+        """Return the per-filer manilananny password for HOST.
+
+        Reads the credential at <NETAPP_PASSWORD_DIR>/<shortname>, where
+        shortname is the host's leading DNS label (matching the Vault path
+        secrets/<region>/netapp/<shortname>/manilananny that
+        `hammer netapp rotate-password` writes). There is no shared-password
+        fallback: that credential is being retired, so a missing or empty
+        per-filer secret is a hard error.
+        """
+        shortname = host.split(".")[0]
+        secret_file = os.path.join(self.NETAPP_PASSWORD_DIR, shortname)
+        try:
+            with open(secret_file) as f:
+                password = f.read().strip()
+        except OSError as e:
+            raise RuntimeError(
+                f"No per-filer manilananny password for {shortname} at "
+                f"{secret_file}: {e}. Seed it with "
+                f"`hammer netapp rotate-password manilananny {shortname}`."
+            ) from e
+        if not password:
+            raise RuntimeError(
+                f"Per-filer manilananny password for {shortname} at "
+                f"{secret_file} is empty."
+            )
+        return password
 
 
 def base_command_parser():
